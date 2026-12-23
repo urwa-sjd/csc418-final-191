@@ -1,0 +1,67 @@
+pipeline {
+    agent any
+    triggers { pollSCM('H/2 * * * *') }
+    options {
+        timestamps()
+        timeout(time: 30, unit: 'MINUTES')
+        disableConcurrentBuilds()
+    }
+    environment {
+        REG_NO = 'FA23-BSE-191'
+        IMAGE_NAME = 'shopcalc-191'
+        APP_PORT = '8191'
+        IMAGE_TAG = "${BUILD_NUMBER}"
+        CONTAINER_NAME = 'shopcalc-191'
+    }
+    stages {
+        stage('Build') {
+            steps { sh 'mvn -B -DskipTests compile' }
+        }
+        stage('Test') {
+            steps { sh 'mvn -B test' }
+            post { always { junit testResults: 'target/surefire-reports/*.xml', allowEmptyResults: false } }
+        }
+        stage('Package') {
+            steps {
+                sh 'mvn -B package -DskipTests'
+                archiveArtifacts artifacts: 'target/shopcalc.jar', fingerprint: true
+            }
+        }
+        stage('Docker image') {
+            steps { sh 'docker build -t "$IMAGE_NAME:$IMAGE_TAG" .' }
+        }
+        stage('Approve deployment') {
+            steps {
+                timeout(time: 5, unit: 'MINUTES') {
+                    input message: "Deploy ${IMAGE_NAME}:${IMAGE_TAG} to port ${APP_PORT}?", ok: 'Deploy'
+                }
+            }
+        }
+        stage('Deploy') {
+            steps {
+                sh '''
+                    docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+                    docker run -d --restart unless-stopped --name "$CONTAINER_NAME"                       -e REG_NO="$REG_NO" -p "$APP_PORT:8080" "$IMAGE_NAME:$IMAGE_TAG"
+                '''
+            }
+        }
+        stage('Smoke test') {
+            steps {
+                sh '''
+                    set -eu
+                    for attempt in $(seq 1 20); do
+                      if curl --fail --silent "http://127.0.0.1:$APP_PORT/health" >/dev/null; then break; fi
+                      sleep 2
+                    done
+                    test "$(curl --fail --silent "http://127.0.0.1:$APP_PORT/score?x=2")" = "17"
+                    test "$(curl --fail --silent "http://127.0.0.1:$APP_PORT/score?x=5")" = "29"
+                '''
+            }
+        }
+    }
+    post {
+        success { echo "SUCCESS: ShopCalc build ${BUILD_NUMBER} deployed and smoke-tested." }
+        failure { echo "FAILURE: ShopCalc build ${BUILD_NUMBER} failed. Check stage logs." }
+        always { sh 'docker image prune -af >/dev/null 2>&1 || true' }
+    }
+}

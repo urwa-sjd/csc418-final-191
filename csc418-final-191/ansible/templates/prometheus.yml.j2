@@ -1,0 +1,12 @@
+global:
+  scrape_interval: {{ prometheus_scrape_interval }}
+rule_files:
+  - "{{ rendered_rules_file | default(prometheus_rules_file) }}"
+scrape_configs:
+  - job_name: "node_exporter"
+    static_configs:
+      - targets: ["{{ prometheus_node_target }}"]
+  - job_name: "shopcalc"
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["{{ prometheus_app_target }}"]
